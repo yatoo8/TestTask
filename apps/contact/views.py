@@ -1,18 +1,35 @@
 import logging
 
-from django.conf import settings
-from django.utils import timezone
+from drf_spectacular.utils import extend_schema
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from .serializers import ContactSerializer
-from .services import ContactService, MetricsService, RateLimitError
+from .services import ContactService, RateLimitError
 
 logger = logging.getLogger("apps.contact")
 
 
 class ContactAPIView(APIView):
+    @extend_schema(
+        summary="Отправка формы обратной связи",
+        request=ContactSerializer,
+        responses={
+            201: {
+                "type": "object",
+                "properties": {
+                    "detail": {"type": "string"},
+                    "sentiment": {"type": "string"},
+                    "category": {"type": "string"},
+                    "suggested_reply": {"type": "string"},
+                },
+            },
+            400: {"type": "object"},
+            429: {"type": "object"},
+            500: {"type": "object"},
+        },
+    )
     def post(self, request):
         serializer = ContactSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -22,9 +39,8 @@ class ContactAPIView(APIView):
             contact = service.process(serializer.validated_data, request)
         except RateLimitError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_429_TOO_MANY_REQUESTS)
-        except Exception as exc:
+        except Exception:
             logger.exception("Unable to process contact request")
-            MetricsService().increment("contact_failure")
             return Response(
                 {"detail": "Unable to process contact request at the moment."},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -39,21 +55,3 @@ class ContactAPIView(APIView):
             },
             status=status.HTTP_201_CREATED,
         )
-
-
-class HealthAPIView(APIView):
-    def get(self, request):
-        return Response(
-            {
-                "status": "ok",
-                "timestamp": timezone.now(),
-                "openai_configured": bool(settings.OPENAI_API_KEY),
-            },
-            status=status.HTTP_200_OK,
-        )
-
-
-class MetricsAPIView(APIView):
-    def get(self, request):
-        metrics = MetricsService().get_metrics()
-        return Response(metrics, status=status.HTTP_200_OK)

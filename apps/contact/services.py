@@ -5,7 +5,6 @@ import time
 
 from django.conf import settings
 from django.core.mail import EmailMessage
-from django.utils import timezone
 
 from .ai_service import AIService
 from .models import Contact
@@ -51,53 +50,6 @@ class RateLimitService:
         self._save()
 
 
-class MetricsService:
-    def __init__(self):
-        self.metrics_path = settings.BASE_DIR / "runtime" / "metrics.json"
-        self.metrics_path.parent.mkdir(parents=True, exist_ok=True)
-        self.metrics = self._load()
-
-    def _load(self) -> dict:
-        if not self.metrics_path.exists():
-            return {
-                "total_requests": 0,
-                "contact_success": 0,
-                "contact_failure": 0,
-                "rate_limit_hits": 0,
-                "ai_fallbacks": 0,
-                "last_updated": timezone.now().isoformat(),
-            }
-        try:
-            data = json.loads(self.metrics_path.read_text())
-            data.setdefault("total_requests", 0)
-            data.setdefault("contact_success", 0)
-            data.setdefault("contact_failure", 0)
-            data.setdefault("rate_limit_hits", 0)
-            data.setdefault("ai_fallbacks", 0)
-            data.setdefault("last_updated", timezone.now().isoformat())
-            return data
-        except json.JSONDecodeError:
-            return {
-                "total_requests": 0,
-                "contact_success": 0,
-                "contact_failure": 0,
-                "rate_limit_hits": 0,
-                "ai_fallbacks": 0,
-                "last_updated": timezone.now().isoformat(),
-            }
-
-    def _save(self) -> None:
-        self.metrics_path.write_text(json.dumps(self.metrics, indent=2))
-
-    def increment(self, key: str, value: int = 1) -> None:
-        self.metrics[key] = self.metrics.get(key, 0) + value
-        self.metrics["last_updated"] = timezone.now().isoformat()
-        self._save()
-
-    def get_metrics(self) -> dict:
-        return self.metrics
-
-
 class EmailService:
     def __init__(self):
         self.owner_email = os.getenv("SITE_OWNER_EMAIL", settings.SITE_OWNER_EMAIL)
@@ -139,23 +91,15 @@ class EmailService:
 class ContactService:
     def __init__(self):
         self.ai_service = AIService()
-        self.metrics = MetricsService()
         self.email_service = EmailService()
 
     def process(self, validated_data: dict, request) -> Contact:
         remote_ip = request.headers.get("X-Forwarded-For", request.META.get("REMOTE_ADDR", "unknown"))
         rate_limit = RateLimitService(remote_ip)
-        try:
-            rate_limit.check()
-        except RateLimitError:
-            self.metrics.increment("rate_limit_hits")
-            raise
-
-        self.metrics.increment("total_requests")
+        rate_limit.check()
 
         ai_result = self.ai_service.analyze_comment(validated_data["comment"])
         if not ai_result.get("suggested_reply"):
-            self.metrics.increment("ai_fallbacks")
             ai_result = self.ai_service.fallback(validated_data["comment"])
 
         contact = Contact.objects.create(
@@ -169,5 +113,4 @@ class ContactService:
         )
 
         self.email_service.send_notification(contact)
-        self.metrics.increment("contact_success")
         return contact
